@@ -24,7 +24,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
@@ -63,22 +63,14 @@ import com.android.settingslib.spa.framework.theme.SettingsTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
-import java.net.URL
 
 private object TsKeys {
     const val KEYBOX = "spoof_trickystore_keybox"
     const val KEYBOX_NAME = "spoof_trickystore_keybox_name"
     const val TARGET = "spoof_trickystore_target"
-    const val TARGET_CACHE = "spoof_trickystore_target_cache"
-    const val TARGET_TIMESTAMP = "spoof_trickystore_target_timestamp"
 }
 
-private const val TARGET_CACHE_TTL_MS = 24L * 60 * 60 * 1000
-private const val HTTP_TIMEOUT_MS = 8_000
 private const val DEFAULT_KEYBOX_NAME = "keybox.xml"
-private const val TARGET_LIST_URL =
-    "https://raw.githubusercontent.com/HertzifyOS/OTA/refs/heads/main/data/trickystore/target.txt"
 
 private val KILL_PACKAGES = listOf(
     "com.google.android.gms.unstable",
@@ -196,35 +188,6 @@ class TrickyStore : SettingsPreferenceFragment() {
             )
         }
 
-        private fun isTargetCacheValid(context: Context): Boolean {
-            val lastFetch = Settings.Secure.getLong(context.contentResolver, TsKeys.TARGET_TIMESTAMP, 0L)
-            return (System.currentTimeMillis() - lastFetch) in 0 until TARGET_CACHE_TTL_MS
-        }
-
-        suspend fun fetchTargetList(context: Context, forceRefresh: Boolean = false): Map<String, TargetMode> =
-            withContext(Dispatchers.IO) {
-                val cached = context.secure(TsKeys.TARGET_CACHE).orEmpty()
-                if (!forceRefresh && cached.isNotBlank() && isTargetCacheValid(context)) {
-                    return@withContext parseTargets(cached)
-                }
-
-                runCatching {
-                    val connection = (URL(TARGET_LIST_URL).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = HTTP_TIMEOUT_MS
-                        readTimeout = HTTP_TIMEOUT_MS
-                    }
-                    val text = try {
-                        connection.inputStream.bufferedReader().use { it.readText() }
-                    } finally {
-                        connection.disconnect()
-                    }
-                    check(text.isNotBlank()) { "Empty response" }
-                    context.putSecure(TsKeys.TARGET_CACHE, text)
-                    Settings.Secure.putLong(context.contentResolver, TsKeys.TARGET_TIMESTAMP, System.currentTimeMillis())
-                    parseTargets(text)
-                }.getOrElse { parseTargets(cached) }
-            }
-
         private fun overlayPackages(context: Context): Set<String> = runCatching {
             val om = context.getSystemService(Context.OVERLAY_SERVICE) as OverlayManager
             val user = Process.myUserHandle()
@@ -272,7 +235,6 @@ fun TrickyStoreScreen() {
     val scope = rememberCoroutineScope()
 
     var state by remember { mutableStateOf(TrickyState()) }
-    var syncing by remember { mutableStateOf(false) }
     var loadingApps by remember { mutableStateOf(false) }
     var managerData by remember { mutableStateOf<TargetManagerData?>(null) }
     var confirmKeybox by remember { mutableStateOf(false) }
@@ -318,44 +280,6 @@ fun TrickyStoreScreen() {
                     refreshState()
                 }
                 .onFailure { toast(context.getString(R.string.spoof_ts_failed, it.message.orEmpty())) }
-        }
-    }
-
-    fun syncAutoTargets() {
-        if (syncing) return
-        scope.launch {
-            syncing = true
-            try {
-                val fetched = TrickyStore.fetchTargetList(context)
-                if (fetched.isEmpty()) {
-                    toast(
-                        context.getString(
-                            R.string.spoof_ts_failed,
-                            context.getString(R.string.spoof_ts_no_targets_available)
-                        )
-                    )
-                    return@launch
-                }
-
-                val added = withContext(Dispatchers.IO) {
-                    val installed = context.installedPackageNames()
-                    val current = TrickyStore.readTargets(context)
-                    val newTargets = fetched.filter { (pkg, _) -> pkg in installed && pkg !in current }
-                    if (newTargets.isNotEmpty()) {
-                        TrickyStore.saveTargets(context, current + newTargets)
-                    }
-                    newTargets.size
-                }
-
-                if (added > 0) {
-                    toast(context.getString(R.string.spoof_ts_target_list_imported))
-                    refreshState()
-                } else {
-                    toast(context.getString(R.string.spoof_ts_no_new_targets))
-                }
-            } finally {
-                syncing = false
-            }
         }
     }
 
@@ -410,55 +334,96 @@ fun TrickyStoreScreen() {
 
         SectionTitle(stringResource(R.string.spoof_ts_keybox_management))
 
-        PrefItem(
-            title = stringResource(R.string.spoof_ts_import_keybox),
-            summary = keyboxSummary,
-            icon = Icons.Default.Upload,
-            onClick = { keyboxPicker.launch(arrayOf("*/*")) }
-        )
-        PrefItem(
-            title = stringResource(R.string.spoof_ts_delete_keybox),
-            summary = stringResource(R.string.spoof_ts_delete_keybox_message),
-            icon = Icons.Default.Delete,
-            enabled = hasKeybox,
-            danger = true,
-            onClick = { confirmKeybox = true }
-        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ActionButton(
+                    text = stringResource(R.string.spoof_ts_import_keybox),
+                    icon = Icons.Default.Upload,
+                    onClick = { keyboxPicker.launch(arrayOf("*/*")) }
+                )
+                ActionButton(
+                    text = stringResource(R.string.spoof_ts_delete_keybox),
+                    icon = Icons.Default.Delete,
+                    onClick = { confirmKeybox = true },
+                    enabled = hasKeybox,
+                    danger = true
+                )
+            }
+        }
 
         SectionTitle(stringResource(R.string.spoof_ts_target_configuration))
 
-        PrefItem(
-            title = stringResource(R.string.spoof_ts_manage_target_apps),
-            summary = if (loadingApps) stringResource(R.string.spoof_ts_loading_apps) else targetSummary,
-            icon = Icons.Default.Search,
-            enabled = !loadingApps,
-            onClick = { openTargetManager() }
-        )
-        PrefItem(
-            title = stringResource(R.string.spoof_ts_auto_sync_title),
-            summary = if (syncing) {
-                stringResource(R.string.spoof_ts_loading_apps)
-            } else {
-                stringResource(R.string.spoof_ts_auto_sync_summary)
-            },
-            icon = Icons.Default.Refresh,
-            enabled = !syncing,
-            onClick = { syncAutoTargets() }
-        )
-        PrefItem(
-            title = stringResource(R.string.spoof_ts_import_target_list),
-            summary = stringResource(R.string.spoof_ts_import_target_list_summary),
-            icon = Icons.Default.Upload,
-            onClick = { targetPicker.launch(arrayOf("text/*", "*/*")) }
-        )
-        PrefItem(
-            title = stringResource(R.string.spoof_ts_clear_targets_title),
-            summary = stringResource(R.string.spoof_ts_clear_targets_msg),
-            icon = Icons.Default.Delete,
-            enabled = state.stats.total > 0,
-            danger = true,
-            onClick = { confirmClear = true }
-        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatTile(
+                        value = state.stats.auto,
+                        label = stringResource(TrickyStore.TargetMode.AUTO.labelRes),
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatTile(
+                        value = state.stats.leaf,
+                        label = stringResource(TrickyStore.TargetMode.LEAF_HACK.labelRes),
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatTile(
+                        value = state.stats.cert,
+                        label = stringResource(TrickyStore.TargetMode.CERT_GEN.labelRes),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Button(
+                    onClick = { openTargetManager() },
+                    enabled = !loadingApps,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    shape = ButtonShape
+                ) {
+                    Icon(Icons.Default.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (loadingApps) {
+                            stringResource(R.string.spoof_ts_loading_apps)
+                        } else {
+                            stringResource(R.string.spoof_ts_manage_target_apps)
+                        },
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                ActionButton(
+                    text = stringResource(R.string.spoof_ts_import_target_list),
+                    icon = Icons.Default.Upload,
+                    onClick = { targetPicker.launch(arrayOf("text/*", "*/*")) }
+                )
+                ActionButton(
+                    text = stringResource(R.string.spoof_ts_clear_targets_title),
+                    icon = Icons.Default.Delete,
+                    onClick = { confirmClear = true },
+                    enabled = state.stats.total > 0,
+                    danger = true
+                )
+            }
+        }
     }
 
     if (confirmKeybox) {
@@ -569,53 +534,61 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun PrefItem(
-    title: String,
-    summary: String,
+private fun StatTile(value: Int, label: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(ButtonShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value.toString(),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ActionButton(
+    text: String,
     icon: ImageVector,
+    onClick: () -> Unit,
     enabled: Boolean = true,
     danger: Boolean = false,
-    onClick: () -> Unit
 ) {
-    val alpha = if (enabled) 1f else 0.4f
-    val accent = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-
-    Surface(
+    OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().animateContentSize(),
-        shape = ItemShape,
-        color = MaterialTheme.colorScheme.surfaceContainer
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent.copy(alpha = alpha),
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (danger) accent.copy(alpha = alpha) else MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        shape = ButtonShape,
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = if (danger) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurface
             }
-        }
+        ),
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
