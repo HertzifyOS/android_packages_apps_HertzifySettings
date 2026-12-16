@@ -11,7 +11,6 @@ import android.app.ActivityManager
 import android.app.ObscuraManager
 import android.app.role.RoleManager
 import android.content.Context
-import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
@@ -28,37 +27,32 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import org.json.JSONObject
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,6 +63,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
@@ -82,7 +78,6 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -91,16 +86,27 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -108,12 +114,15 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -126,9 +135,12 @@ import com.android.internal.logging.nano.MetricsProto
 import com.android.settings.R
 import com.android.settings.SettingsPreferenceFragment
 import com.android.settingslib.spa.framework.theme.SettingsTheme
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 data class ObscuraAppEntry(
     val packageName: String,
@@ -616,11 +628,9 @@ private fun ObscuraAppSettingsContent(
             obscuraManager.setPackageLauncherHidden(entry.packageName, entry.isLauncherHidden)
             obscuraManager.setPackageDetached(entry.packageName, entry.isPlayStoreDetached)
 
-            // Save Scope Mode & Target Scope List
             obscuraManager.setAppScopeMode(entry.packageName, entry.scopeMode)
             obscuraManager.setAppScopeList(entry.packageName, entry.scopeList.toList())
 
-            // Master Isolation & Hardware/Storage restrictions
             if (entry.isIsolated) {
                 obscuraManager.isolatePackage(entry.packageName)
                 val gids = mutableListOf<Int>()
@@ -634,7 +644,6 @@ private fun ObscuraAppSettingsContent(
                 obscuraManager.setDataIsolationEnabled(entry.packageName, false)
             }
 
-            // Spoof settings are managed independently
             obscuraManager.setSpoofSettingEnabled(entry.packageName, "adb_enabled", entry.spoofAdb)
             obscuraManager.setSpoofSettingEnabled(entry.packageName, "development_settings_enabled", entry.spoofDevOptions)
             obscuraManager.setSpoofSettingEnabled(entry.packageName, "adb_wifi_enabled", entry.spoofWirelessDebug)
@@ -780,7 +789,6 @@ private fun ObscuraAppListScreen(
             contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Main Hero Dashboard Card
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -1052,24 +1060,69 @@ private fun ObscuraAppDetailScreen(
     onUpdate: (ObscuraAppEntry) -> Unit,
 ) {
     val context = LocalContext.current
-    var scopeSearchQuery by remember { mutableStateOf("") }
-    var showScopeTargetList by remember { mutableStateOf(false) }
-    var showPresetDialog by remember { mutableStateOf(false) }
-    var showRestartDialog by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val savedMessage = stringResource(R.string.obscura_saved)
+
+    var expandScope by rememberSaveable { mutableStateOf(false) }
+    var expandIsolation by rememberSaveable { mutableStateOf(false) }
+    var expandSpoof by rememberSaveable { mutableStateOf(false) }
+    var expandVisibility by rememberSaveable { mutableStateOf(false) }
+    var showAppPicker by rememberSaveable { mutableStateOf(false) }
+    var showPresetSheet by rememberSaveable { mutableStateOf(false) }
+    var showRestartDialog by rememberSaveable { mutableStateOf(false) }
+    var scopeSearchQuery by rememberSaveable { mutableStateOf("") }
 
     val otherApps = remember(allApps, app.packageName) {
         allApps.filter { it.packageName != app.packageName }
     }
-
     val filteredOtherApps = remember(otherApps, scopeSearchQuery) {
-        val query = scopeSearchQuery.lowercase()
+        val query = scopeSearchQuery.trim().lowercase()
         otherApps.filter {
             query.isEmpty() || it.label.lowercase().contains(query) || it.packageName.lowercase().contains(query)
         }
     }
 
+    val update: (ObscuraAppEntry) -> Unit = { updated ->
+        onUpdate(updated)
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(savedMessage, duration = SnackbarDuration.Short)
+        }
+    }
+
+    val modeLabel = when (app.scopeMode) {
+        ObscuraManager.SCOPE_MODE_BLACKLIST -> stringResource(R.string.obscura_mode_blacklist)
+        ObscuraManager.SCOPE_MODE_WHITELIST -> stringResource(R.string.obscura_mode_whitelist)
+        else -> stringResource(R.string.obscura_mode_disabled)
+    }
+    val scopeSummary = if (app.scopeMode == ObscuraManager.SCOPE_MODE_DISABLED) {
+        modeLabel
+    } else {
+        stringResource(R.string.obscura_summary_scope, modeLabel, app.scopeList.size)
+    }
+
+    val isolationOn = listOf(app.restrictInternet, app.restrictStorage, app.forceDataIsolation).count { it }
+    val isolationSummary = if (!app.isIsolated) {
+        stringResource(R.string.obscura_summary_off)
+    } else {
+        stringResource(R.string.obscura_summary_count, isolationOn, 3)
+    }
+
+    val spoofStates = listOf(
+        app.spoofAdb, app.spoofDevOptions, app.spoofWirelessDebug,
+        app.spoofPkgVerifier, app.spoofUsbVerify, app.spoofAccessibility,
+    )
+    val spoofOn = spoofStates.count { it }
+    val spoofSummary = stringResource(R.string.obscura_summary_count, spoofOn, spoofStates.size)
+
+    val visibilityOn = listOf(app.isHidden, app.isLauncherHidden, app.isPlayStoreDetached).count { it }
+    val visibilitySummary = stringResource(R.string.obscura_summary_count, visibilityOn, 3)
+
     Scaffold(
         containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -1088,30 +1141,25 @@ private fun ObscuraAppDetailScreen(
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             )
-        }
+        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // App Identity Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         val iconBitmap = remember(app.packageName) {
                             runCatching { app.icon?.toBitmap(128, 128)?.asImageBitmap() }.getOrNull()
                         }
@@ -1119,33 +1167,32 @@ private fun ObscuraAppDetailScreen(
                             Image(
                                 bitmap = iconBitmap,
                                 contentDescription = null,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(16.dp))
+                                modifier = Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)),
                             )
                         } else {
                             Box(
                                 modifier = Modifier
                                     .size(56.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
                             )
                         }
-
                         Spacer(modifier = Modifier.width(16.dp))
-
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = app.label,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = app.packageName,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = if (app.isSystem) {
                                     stringResource(R.string.obscura_system_application)
@@ -1153,22 +1200,23 @@ private fun ObscuraAppDetailScreen(
                                     stringResource(R.string.obscura_user_installed)
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (app.isSystem) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                                color = if (app.isSystem) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (app.isHidden || app.isLauncherHidden) {
                             Button(
                                 onClick = { launchApp(context, app.packageName) },
                                 modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(16.dp)
+                                shape = RoundedCornerShape(16.dp),
                             ) {
                                 Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -1181,11 +1229,11 @@ private fun ObscuraAppDetailScreen(
                                 Toast.makeText(
                                     context,
                                     context.getString(R.string.obscura_force_stopped, app.label),
-                                    Toast.LENGTH_SHORT
+                                    Toast.LENGTH_SHORT,
                                 ).show()
                             },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(16.dp)
+                            shape = RoundedCornerShape(16.dp),
                         ) {
                             Text(stringResource(R.string.obscura_force_stop))
                         }
@@ -1193,408 +1241,305 @@ private fun ObscuraAppDetailScreen(
                 }
             }
 
-            // Section 1: Per-App Privacy Scope (Hide List / Whitelist)
-            SectionCard(
+            CollapsibleSection(
                 title = stringResource(R.string.obscura_scope_title),
-                subtitle = stringResource(R.string.obscura_scope_subtitle),
+                summary = scopeSummary,
+                expanded = expandScope,
+                onToggle = { expandScope = !expandScope },
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Mode Selector Chips
-                    Text(
-                        stringResource(R.string.obscura_scope_mode),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = app.scopeMode == ObscuraManager.SCOPE_MODE_DISABLED,
-                            onClick = {
-                                onUpdate(app.copy(scopeMode = ObscuraManager.SCOPE_MODE_DISABLED))
-                            },
-                            label = {
-                                Text(
-                                    stringResource(R.string.obscura_mode_disabled),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        )
-                        FilterChip(
-                            selected = app.scopeMode == ObscuraManager.SCOPE_MODE_BLACKLIST,
-                            onClick = {
-                                onUpdate(app.copy(scopeMode = ObscuraManager.SCOPE_MODE_BLACKLIST))
-                            },
-                            label = {
-                                Text(
-                                    stringResource(R.string.obscura_mode_blacklist),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        )
-                        FilterChip(
-                            selected = app.scopeMode == ObscuraManager.SCOPE_MODE_WHITELIST,
-                            onClick = {
-                                onUpdate(app.copy(scopeMode = ObscuraManager.SCOPE_MODE_WHITELIST))
-                            },
-                            label = {
-                                Text(
-                                    stringResource(R.string.obscura_mode_whitelist),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        )
-                    }
-
-                    if (app.scopeMode != ObscuraManager.SCOPE_MODE_DISABLED) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                        val isBlacklist = app.scopeMode == ObscuraManager.SCOPE_MODE_BLACKLIST
-                        Text(
-                            text = if (isBlacklist) {
-                                stringResource(R.string.obscura_scope_desc_blacklist, app.scopeList.size, app.label)
-                            } else {
-                                stringResource(R.string.obscura_scope_desc_whitelist, app.scopeList.size, app.label)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        // Scope Quick Presets
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                val modes = listOf(
+                    ObscuraManager.SCOPE_MODE_DISABLED to R.string.obscura_mode_disabled,
+                    ObscuraManager.SCOPE_MODE_BLACKLIST to R.string.obscura_mode_blacklist,
+                    ObscuraManager.SCOPE_MODE_WHITELIST to R.string.obscura_mode_whitelist,
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    modes.forEachIndexed { index, (mode, labelRes) ->
+                        SegmentedButton(
+                            selected = app.scopeMode == mode,
+                            onClick = { update(app.copy(scopeMode = mode)) },
+                            shape = SegmentedButtonDefaults.itemShape(index, modes.size),
                         ) {
-                            OutlinedButton(
-                                onClick = { showPresetDialog = true },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    stringResource(R.string.obscura_preset_button),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    val userPkgs = otherApps.filter { !it.isSystem }.map { it.packageName }.toSet()
-                                    onUpdate(app.copy(scopeList = userPkgs))
-                                },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(
-                                    stringResource(R.string.obscura_add_all_user_apps),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-
-                            if (app.scopeList.isNotEmpty()) {
-                                OutlinedButton(
-                                    onClick = { onUpdate(app.copy(scopeList = emptySet())) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Clear,
-                                        contentDescription = stringResource(R.string.obscura_clear),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
+                            Text(stringResource(labelRes), style = MaterialTheme.typography.labelMedium)
                         }
+                    }
+                }
 
-                        // Toggle Target Package List Picker
-                        Button(
-                            onClick = { showScopeTargetList = !showScopeTargetList },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
+                if (app.scopeMode != ObscuraManager.SCOPE_MODE_DISABLED) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = if (app.scopeMode == ObscuraManager.SCOPE_MODE_BLACKLIST) {
+                            stringResource(R.string.obscura_scope_desc_blacklist, app.scopeList.size, app.label)
+                        } else {
+                            stringResource(R.string.obscura_scope_desc_whitelist, app.scopeList.size, app.label)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { showPresetSheet = true },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
                         ) {
-                            Icon(Icons.Default.Tune, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
+                            Icon(Icons.Default.Shield, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                if (showScopeTargetList) {
+                                stringResource(R.string.obscura_preset_button),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { showAppPicker = !showAppPicker },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(Icons.Default.Tune, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (showAppPicker) {
                                     stringResource(R.string.obscura_hide_scope_picker)
                                 } else {
                                     stringResource(R.string.obscura_configure_scope, app.scopeList.size)
-                                }
-                            )
-                        }
-
-                        AnimatedVisibility(
-                            visible = showScopeTargetList,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        RoundedCornerShape(20.dp)
-                                    )
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                AppPickerSearchField(
-                                    query = scopeSearchQuery,
-                                    onQueryChange = { scopeSearchQuery = it }
-                                )
-
-                                LazyColumn(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(300.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    items(filteredOtherApps, key = { it.packageName }) { targetApp ->
-                                        val isChecked = app.scopeList.contains(targetApp.packageName)
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable {
-                                                    val newSet = if (isChecked) {
-                                                        app.scopeList - targetApp.packageName
-                                                    } else {
-                                                        app.scopeList + targetApp.packageName
-                                                    }
-                                                    onUpdate(app.copy(scopeList = newSet))
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Checkbox(
-                                                checked = isChecked,
-                                                onCheckedChange = { checked ->
-                                                    val newSet = if (checked) {
-                                                        app.scopeList + targetApp.packageName
-                                                    } else {
-                                                        app.scopeList - targetApp.packageName
-                                                    }
-                                                    onUpdate(app.copy(scopeList = newSet))
-                                                }
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = targetApp.label,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = targetApp.packageName,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Section 2: Hardware & Network Isolation
-            SectionCard(
-                title = stringResource(R.string.obscura_isolation_title),
-                subtitle = stringResource(R.string.obscura_isolation_subtitle),
-            ) {
-                Column {
-                    DetailOptionSwitch(
-                        icon = Icons.Default.Shield,
-                        title = stringResource(R.string.obscura_master_isolation),
-                        subtitle = stringResource(R.string.obscura_master_isolation_desc),
-                        checked = app.isIsolated,
-                        onCheckedChange = { onUpdate(app.copy(isIsolated = it)) }
-                    )
-                    AnimatedVisibility(visible = app.isIsolated) {
-                        Column {
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            DetailOptionSwitch(
-                                icon = Icons.Default.Public,
-                                title = stringResource(R.string.obscura_restrict_internet),
-                                subtitle = stringResource(R.string.obscura_restrict_internet_desc),
-                                checked = app.restrictInternet,
-                                onCheckedChange = { onUpdate(app.copy(restrictInternet = it)) }
-                            )
-                            DetailOptionSwitch(
-                                icon = Icons.Default.Storage,
-                                title = stringResource(R.string.obscura_restrict_storage),
-                                subtitle = stringResource(R.string.obscura_restrict_storage_desc),
-                                checked = app.restrictStorage,
-                                onCheckedChange = { onUpdate(app.copy(restrictStorage = it)) }
-                            )
-                            DetailOptionSwitch(
-                                icon = Icons.Default.Security,
-                                title = stringResource(R.string.obscura_force_data_isolation),
-                                subtitle = stringResource(R.string.obscura_force_data_isolation_desc),
-                                checked = app.forceDataIsolation,
-                                onCheckedChange = { onUpdate(app.copy(forceDataIsolation = it)) }
+                                },
+                                style = MaterialTheme.typography.labelMedium,
                             )
                         }
                     }
-                }
-            }
-
-            // Section 3: Anti-Detection & Settings Spoofing
-            SectionCard(
-                title = stringResource(R.string.obscura_spoof_title),
-                subtitle = stringResource(R.string.obscura_spoof_subtitle),
-            ) {
-                Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedButton(
+                        TextButton(
                             onClick = {
-                                val allEnabled = app.spoofAdb && app.spoofDevOptions && app.spoofWirelessDebug
-                                        && app.spoofPkgVerifier && app.spoofUsbVerify && app.spoofAccessibility
-                                val toggleTo = !allEnabled
-                                onUpdate(
-                                    app.copy(
-                                        spoofAdb = toggleTo,
-                                        spoofDevOptions = toggleTo,
-                                        spoofWirelessDebug = toggleTo,
-                                        spoofPkgVerifier = toggleTo,
-                                        spoofUsbVerify = toggleTo,
-                                        spoofAccessibility = toggleTo,
-                                    )
-                                )
+                                val userPkgs = otherApps.filter { !it.isSystem }.map { it.packageName }.toSet()
+                                update(app.copy(scopeList = userPkgs))
                             },
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text(
-                                stringResource(R.string.obscura_toggle_all_spoofs),
-                                style = MaterialTheme.typography.labelSmall
-                            )
+                            Text(stringResource(R.string.obscura_add_all_user_apps))
+                        }
+                        if (app.scopeList.isNotEmpty()) {
+                            TextButton(onClick = { update(app.copy(scopeList = emptySet())) }) {
+                                Text(stringResource(R.string.obscura_clear))
+                            }
                         }
                     }
 
-                    DetailOptionSwitch(
-                        icon = Icons.Default.Code,
-                        title = stringResource(R.string.obscura_spoof_adb),
-                        checked = app.spoofAdb,
-                        onCheckedChange = { onUpdate(app.copy(spoofAdb = it)) }
-                    )
-                    DetailOptionSwitch(
-                        icon = Icons.Default.Tune,
-                        title = stringResource(R.string.obscura_spoof_dev_options),
-                        checked = app.spoofDevOptions,
-                        onCheckedChange = { onUpdate(app.copy(spoofDevOptions = it)) }
-                    )
-                    DetailOptionSwitch(
-                        icon = Icons.Default.Code,
-                        title = stringResource(R.string.obscura_spoof_wireless_debug),
-                        checked = app.spoofWirelessDebug,
-                        onCheckedChange = { onUpdate(app.copy(spoofWirelessDebug = it)) }
-                    )
-                    DetailOptionSwitch(
-                        icon = Icons.Default.Security,
-                        title = stringResource(R.string.obscura_spoof_pkg_verifier),
-                        checked = app.spoofPkgVerifier,
-                        onCheckedChange = { onUpdate(app.copy(spoofPkgVerifier = it)) }
-                    )
-                    DetailOptionSwitch(
-                        icon = Icons.Default.Security,
-                        title = stringResource(R.string.obscura_spoof_usb_verify),
-                        checked = app.spoofUsbVerify,
-                        onCheckedChange = { onUpdate(app.copy(spoofUsbVerify = it)) }
-                    )
-                    DetailOptionSwitch(
-                        icon = Icons.Default.Security,
-                        title = stringResource(R.string.obscura_spoof_accessibility),
-                        checked = app.spoofAccessibility,
-                        onCheckedChange = { onUpdate(app.copy(spoofAccessibility = it)) }
-                    )
+                    AnimatedVisibility(visible = showAppPicker) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppPickerSearchField(
+                                query = scopeSearchQuery,
+                                onQueryChange = { scopeSearchQuery = it },
+                            )
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(280.dp),
+                            ) {
+                                items(filteredOtherApps, key = { it.packageName }) { targetApp ->
+                                    val isChecked = app.scopeList.contains(targetApp.packageName)
+                                    ListItem(
+                                        headlineContent = {
+                                            Text(
+                                                targetApp.label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        supportingContent = {
+                                            Text(
+                                                targetApp.packageName,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        leadingContent = {
+                                            Checkbox(checked = isChecked, onCheckedChange = null)
+                                        },
+                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                        modifier = Modifier.clickable {
+                                            val newSet = if (isChecked) {
+                                                app.scopeList - targetApp.packageName
+                                            } else {
+                                                app.scopeList + targetApp.packageName
+                                            }
+                                            update(app.copy(scopeList = newSet))
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            // Section 4: System & Launcher Visibility
-            SectionCard(
-                title = stringResource(R.string.obscura_visibility_title),
-                subtitle = stringResource(R.string.obscura_visibility_subtitle),
+            CollapsibleSection(
+                title = stringResource(R.string.obscura_isolation_title),
+                summary = isolationSummary,
+                expanded = expandIsolation,
+                onToggle = { expandIsolation = !expandIsolation },
             ) {
-                Column {
-                    DetailOptionSwitch(
-                        icon = Icons.Default.VisibilityOff,
-                        title = stringResource(R.string.obscura_hide_launcher),
-                        subtitle = if (app.isHidden) {
-                            stringResource(R.string.obscura_included_in_global)
-                        } else {
-                            stringResource(R.string.obscura_hide_launcher_desc)
-                        },
-                        checked = app.isHidden || app.isLauncherHidden,
-                        enabled = !app.isHidden,
-                        onCheckedChange = { onUpdate(app.copy(isLauncherHidden = it)) }
-                    )
-                    DetailOptionSwitch(
-                        icon = Icons.Default.PlayArrow,
-                        title = stringResource(R.string.obscura_detach_playstore),
-                        subtitle = if (app.isHidden) {
-                            stringResource(R.string.obscura_included_in_global)
-                        } else {
-                            stringResource(R.string.obscura_detach_playstore_desc)
-                        },
-                        checked = app.isHidden || app.isPlayStoreDetached,
-                        enabled = !app.isHidden,
-                        onCheckedChange = { newState ->
-                            if (!newState && app.isPlayStoreDetached) {
-                                onUpdate(app.copy(isPlayStoreDetached = false))
-                                showRestartDialog = true
-                            } else {
-                                onUpdate(app.copy(isPlayStoreDetached = newState))
-                            }
-                        }
-                    )
-                    DetailOptionSwitch(
-                        icon = Icons.Default.Lock,
-                        title = stringResource(R.string.obscura_hide_global),
-                        subtitle = stringResource(R.string.obscura_hide_global_desc),
-                        checked = app.isHidden,
-                        onCheckedChange = { newState ->
-                            if (!newState && app.isHidden) {
-                                onUpdate(app.copy(isHidden = false))
-                                showRestartDialog = true
-                            } else {
-                                onUpdate(app.copy(isHidden = newState))
-                            }
-                        }
-                    )
+                SwitchRow(
+                    icon = Icons.Default.Shield,
+                    title = stringResource(R.string.obscura_master_isolation),
+                    supporting = stringResource(R.string.obscura_master_isolation_desc),
+                    checked = app.isIsolated,
+                    onCheckedChange = { update(app.copy(isIsolated = it)) },
+                )
+                AnimatedVisibility(visible = app.isIsolated) {
+                    Column {
+                        SwitchRow(
+                            icon = Icons.Default.Public,
+                            title = stringResource(R.string.obscura_restrict_internet),
+                            supporting = stringResource(R.string.obscura_restrict_internet_desc),
+                            checked = app.restrictInternet,
+                            onCheckedChange = { update(app.copy(restrictInternet = it)) },
+                        )
+                        SwitchRow(
+                            icon = Icons.Default.Storage,
+                            title = stringResource(R.string.obscura_restrict_storage),
+                            supporting = stringResource(R.string.obscura_restrict_storage_desc),
+                            checked = app.restrictStorage,
+                            onCheckedChange = { update(app.copy(restrictStorage = it)) },
+                        )
+                        SwitchRow(
+                            icon = Icons.Default.Security,
+                            title = stringResource(R.string.obscura_force_data_isolation),
+                            supporting = stringResource(R.string.obscura_force_data_isolation_desc),
+                            checked = app.forceDataIsolation,
+                            onCheckedChange = { update(app.copy(forceDataIsolation = it)) },
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(30.dp))
+            CollapsibleSection(
+                title = stringResource(R.string.obscura_spoof_title),
+                summary = spoofSummary,
+                expanded = expandSpoof,
+                onToggle = { expandSpoof = !expandSpoof },
+            ) {
+                val allEnabled = spoofStates.all { it }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = {
+                            val toggleTo = !allEnabled
+                            update(
+                                app.copy(
+                                    spoofAdb = toggleTo,
+                                    spoofDevOptions = toggleTo,
+                                    spoofWirelessDebug = toggleTo,
+                                    spoofPkgVerifier = toggleTo,
+                                    spoofUsbVerify = toggleTo,
+                                    spoofAccessibility = toggleTo,
+                                )
+                            )
+                        },
+                    ) {
+                        Text(stringResource(R.string.obscura_toggle_all_spoofs))
+                    }
+                }
+                SwitchRow(
+                    icon = Icons.Default.Code,
+                    title = stringResource(R.string.obscura_spoof_adb),
+                    checked = app.spoofAdb,
+                    onCheckedChange = { update(app.copy(spoofAdb = it)) },
+                )
+                SwitchRow(
+                    icon = Icons.Default.Tune,
+                    title = stringResource(R.string.obscura_spoof_dev_options),
+                    checked = app.spoofDevOptions,
+                    onCheckedChange = { update(app.copy(spoofDevOptions = it)) },
+                )
+                SwitchRow(
+                    icon = Icons.Default.Code,
+                    title = stringResource(R.string.obscura_spoof_wireless_debug),
+                    checked = app.spoofWirelessDebug,
+                    onCheckedChange = { update(app.copy(spoofWirelessDebug = it)) },
+                )
+                SwitchRow(
+                    icon = Icons.Default.Security,
+                    title = stringResource(R.string.obscura_spoof_pkg_verifier),
+                    checked = app.spoofPkgVerifier,
+                    onCheckedChange = { update(app.copy(spoofPkgVerifier = it)) },
+                )
+                SwitchRow(
+                    icon = Icons.Default.Security,
+                    title = stringResource(R.string.obscura_spoof_usb_verify),
+                    checked = app.spoofUsbVerify,
+                    onCheckedChange = { update(app.copy(spoofUsbVerify = it)) },
+                )
+                SwitchRow(
+                    icon = Icons.Default.Security,
+                    title = stringResource(R.string.obscura_spoof_accessibility),
+                    checked = app.spoofAccessibility,
+                    onCheckedChange = { update(app.copy(spoofAccessibility = it)) },
+                )
+            }
+
+            CollapsibleSection(
+                title = stringResource(R.string.obscura_visibility_title),
+                summary = visibilitySummary,
+                expanded = expandVisibility,
+                onToggle = { expandVisibility = !expandVisibility },
+            ) {
+                SwitchRow(
+                    icon = Icons.Default.VisibilityOff,
+                    title = stringResource(R.string.obscura_hide_launcher),
+                    supporting = if (app.isHidden) {
+                        stringResource(R.string.obscura_included_in_global)
+                    } else {
+                        stringResource(R.string.obscura_hide_launcher_desc)
+                    },
+                    checked = app.isHidden || app.isLauncherHidden,
+                    enabled = !app.isHidden,
+                    onCheckedChange = { update(app.copy(isLauncherHidden = it)) },
+                )
+                SwitchRow(
+                    icon = Icons.Default.PlayArrow,
+                    title = stringResource(R.string.obscura_detach_playstore),
+                    supporting = if (app.isHidden) {
+                        stringResource(R.string.obscura_included_in_global)
+                    } else {
+                        stringResource(R.string.obscura_detach_playstore_desc)
+                    },
+                    checked = app.isHidden || app.isPlayStoreDetached,
+                    enabled = !app.isHidden,
+                    onCheckedChange = { newState ->
+                        if (!newState && app.isPlayStoreDetached) {
+                            update(app.copy(isPlayStoreDetached = false))
+                            showRestartDialog = true
+                        } else {
+                            update(app.copy(isPlayStoreDetached = newState))
+                        }
+                    },
+                )
+                SwitchRow(
+                    icon = Icons.Default.Lock,
+                    title = stringResource(R.string.obscura_hide_global),
+                    supporting = stringResource(R.string.obscura_hide_global_desc),
+                    checked = app.isHidden,
+                    onCheckedChange = { newState ->
+                        if (!newState && app.isHidden) {
+                            update(app.copy(isHidden = false))
+                            showRestartDialog = true
+                        } else {
+                            update(app.copy(isHidden = newState))
+                        }
+                    },
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 
-    if (showPresetDialog) {
-        PresetPickerDialog(
+    if (showPresetSheet) {
+        PresetBottomSheet(
             otherApps = otherApps,
             currentScope = app.scopeList,
-            onDismiss = { showPresetDialog = false },
-            onApply = { selectedFromPreset ->
-                val newScope = app.scopeList + selectedFromPreset
-                onUpdate(app.copy(scopeList = newScope))
-            }
+            onDismiss = { showPresetSheet = false },
+            onApply = { selected -> update(app.copy(scopeList = app.scopeList + selected)) },
         )
     }
 
@@ -1606,25 +1551,23 @@ private fun ObscuraAppDetailScreen(
                     Icons.Default.Warning,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(28.dp),
                 )
             },
             title = {
                 Text(
                     text = stringResource(R.string.obscura_reboot_dialog_title),
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
                 )
             },
-            text = {
-                Text(text = stringResource(R.string.obscura_reboot_dialog_message))
-            },
+            text = { Text(stringResource(R.string.obscura_reboot_dialog_message)) },
             confirmButton = {
                 Button(
                     onClick = {
                         showRestartDialog = false
                         rebootDevice(context)
                     },
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(16.dp),
                 ) {
                     Text(stringResource(R.string.obscura_reboot_dialog_button_now))
                 }
@@ -1632,84 +1575,89 @@ private fun ObscuraAppDetailScreen(
             dismissButton = {
                 OutlinedButton(
                     onClick = { showRestartDialog = false },
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(16.dp),
                 ) {
                     Text(stringResource(R.string.obscura_reboot_dialog_button_later))
                 }
-            }
+            },
         )
     }
 }
 
 @Composable
-private fun SectionCard(
+private fun CollapsibleSection(
     title: String,
-    subtitle: String,
-    content: @Composable () -> Unit
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
-            Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        Column {
+            ListItem(
+                headlineContent = {
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                },
+                supportingContent = {
+                    Text(summary, style = MaterialTheme.typography.bodySmall)
+                },
+                trailingContent = {
+                    Icon(
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.clickable(onClick = onToggle),
             )
-            Spacer(modifier = Modifier.height(14.dp))
-            content()
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    content = content,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun DetailOptionSwitch(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun SwitchRow(
+    icon: ImageVector,
     title: String,
-    subtitle: String? = null,
     checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    supporting: String? = null,
     enabled: Boolean = true,
-    onCheckedChange: (Boolean) -> Unit
 ) {
-    val alpha = if (enabled) 1f else 0.38f
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = (if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = alpha),
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)
-                )
-            }
-        }
-        Switch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = onCheckedChange
-        )
+    val supportingSlot: (@Composable () -> Unit)? = if (supporting != null) {
+        { Text(supporting, style = MaterialTheme.typography.bodySmall) }
+    } else {
+        null
     }
+
+    ListItem(
+        headlineContent = { Text(title, style = MaterialTheme.typography.bodyMedium) },
+        supportingContent = supportingSlot,
+        leadingContent = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        trailingContent = {
+            Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier
+            .alpha(if (enabled) 1f else 0.38f)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) },
+    )
 }
 
 private fun getDefaultLauncher(context: Context): String {
@@ -1756,26 +1704,28 @@ private fun rebootDevice(context: Context) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PresetPickerDialog(
+private fun PresetBottomSheet(
     otherApps: List<ObscuraAppEntry>,
     currentScope: Set<String>,
     onDismiss: () -> Unit,
     onApply: (Set<String>) -> Unit,
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     val presetMatchedApps = remember(otherApps) {
         otherApps.mapNotNull { app ->
-            val cat = getAppPresetCategory(app.packageName)
-            if (cat != null) app to cat else null
+            getAppPresetCategory(app.packageName)?.let { app to it }
         }
     }
 
-    var selectedCategory by remember { mutableStateOf(PresetCategory.ALL) }
-    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf(PresetCategory.ALL) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     val selectedPackages = remember {
         mutableStateListOf<String>().apply {
-            addAll(presetMatchedApps.map { it.first.packageName })
+            addAll(presetMatchedApps.map { it.first.packageName }.filterNot { currentScope.contains(it) })
         }
     }
 
@@ -1783,264 +1733,162 @@ private fun PresetPickerDialog(
         val query = searchQuery.trim().lowercase()
         presetMatchedApps.filter { (app, cat) ->
             (selectedCategory == PresetCategory.ALL || cat == selectedCategory) &&
-                    (query.isEmpty() || app.label.lowercase().contains(query) || app.packageName.lowercase().contains(query))
+                (query.isEmpty() || app.label.lowercase().contains(query) || app.packageName.lowercase().contains(query))
         }
     }
 
-    val totalMatchedCount = presetMatchedApps.size
-    val currentSelectedCount = selectedPackages.size
-
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = stringResource(R.string.obscura_presets_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = if (totalMatchedCount == 0) {
-                        stringResource(R.string.obscura_presets_none_detected)
-                    } else {
-                        stringResource(R.string.obscura_presets_detected, totalMatchedCount)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        text = {
-            Column(
+        sheetState = sheetState,
+    ) {
+        if (presetMatchedApps.isEmpty()) {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(420.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .height(200.dp)
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                if (totalMatchedCount > 0) {
-                    AppPickerSearchField(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it }
-                    )
+                Text(
+                    stringResource(R.string.obscura_presets_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            return@ModalBottomSheet
+        }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.obscura_selected_count, currentSelectedCount),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    val visiblePkgs = filteredApps.map { it.first.packageName }
-                                    visiblePkgs.forEach { if (!selectedPackages.contains(it)) selectedPackages.add(it) }
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(
-                                    stringResource(R.string.obscura_select_all),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    val visiblePkgs = filteredApps.map { it.first.packageName }.toSet()
-                                    selectedPackages.removeAll(visiblePkgs)
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(
-                                    stringResource(R.string.obscura_deselect_all),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        }
-                    }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.85f)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.obscura_presets_detected, presetMatchedApps.size),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        PresetCategory.values().forEach { cat ->
-                            val catCount = if (cat == PresetCategory.ALL) totalMatchedCount
-                            else presetMatchedApps.count { it.second == cat }
+            AppPickerSearchField(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+            )
 
-                            if (cat == PresetCategory.ALL || catCount > 0) {
-                                FilterChip(
-                                    selected = selectedCategory == cat,
-                                    onClick = { selectedCategory = cat },
-                                    label = {
-                                        Text(
-                                            stringResource(
-                                                R.string.obscura_cat_with_count,
-                                                stringResource(cat.labelRes),
-                                                catCount
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    if (filteredApps.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                stringResource(R.string.obscura_no_apps_match_filter),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(PresetCategory.values().toList()) { cat ->
+                    val count = if (cat == PresetCategory.ALL) {
+                        presetMatchedApps.size
                     } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            items(filteredApps, key = { it.first.packageName }) { (targetApp, category) ->
-                                val isChecked = selectedPackages.contains(targetApp.packageName)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            if (isChecked) {
-                                                selectedPackages.remove(targetApp.packageName)
-                                            } else {
-                                                selectedPackages.add(targetApp.packageName)
-                                            }
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Checkbox(
-                                        checked = isChecked,
-                                        onCheckedChange = { checked ->
-                                            if (checked) {
-                                                if (!selectedPackages.contains(targetApp.packageName)) {
-                                                    selectedPackages.add(targetApp.packageName)
-                                                }
-                                            } else {
-                                                selectedPackages.remove(targetApp.packageName)
-                                            }
-                                        }
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    val iconBitmap = remember(targetApp.packageName) {
-                                        runCatching { targetApp.icon?.toBitmap(64, 64)?.asImageBitmap() }.getOrNull()
-                                    }
-                                    if (iconBitmap != null) {
-                                        Image(
-                                            bitmap = iconBitmap,
-                                            contentDescription = null,
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = targetApp.label,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = targetApp.packageName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Surface(
-                                        color = when (category) {
-                                            PresetCategory.ROOT -> MaterialTheme.colorScheme.errorContainer
-                                            PresetCategory.DETECTORS -> MaterialTheme.colorScheme.tertiaryContainer
-                                            PresetCategory.SHIZUKU -> MaterialTheme.colorScheme.secondaryContainer
-                                            PresetCategory.TOOLS -> MaterialTheme.colorScheme.surfaceVariant
-                                            else -> MaterialTheme.colorScheme.primaryContainer
-                                        },
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        Text(
-                                            text = stringResource(category.shortRes),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        presetMatchedApps.count { it.second == cat }
                     }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.obscura_presets_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (cat == PresetCategory.ALL || count > 0) {
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = {
+                                Text(
+                                    stringResource(R.string.obscura_cat_with_count, stringResource(cat.labelRes), count),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
                         )
                     }
                 }
             }
-        },
-        confirmButton = {
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.obscura_selected_count, selectedPackages.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row {
+                    TextButton(onClick = {
+                        filteredApps.map { it.first.packageName }.forEach {
+                            if (!selectedPackages.contains(it)) selectedPackages.add(it)
+                        }
+                    }) {
+                        Text(stringResource(R.string.obscura_select_all))
+                    }
+                    TextButton(onClick = {
+                        selectedPackages.removeAll(filteredApps.map { it.first.packageName }.toSet())
+                    }) {
+                        Text(stringResource(R.string.obscura_deselect_all))
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            if (filteredApps.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(R.string.obscura_no_apps_match_filter),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    items(filteredApps, key = { it.first.packageName }) { (targetApp, category) ->
+                        val isChecked = selectedPackages.contains(targetApp.packageName)
+                        ListItem(
+                            headlineContent = {
+                                Text(targetApp.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            },
+                            supportingContent = {
+                                Text(targetApp.packageName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            },
+                            leadingContent = {
+                                Checkbox(checked = isChecked, onCheckedChange = null)
+                            },
+                            trailingContent = {
+                                Text(
+                                    stringResource(category.shortRes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.clickable {
+                                if (isChecked) {
+                                    selectedPackages.remove(targetApp.packageName)
+                                } else {
+                                    selectedPackages.add(targetApp.packageName)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
             Button(
                 onClick = {
                     onApply(selectedPackages.toSet())
                     onDismiss()
                 },
-                enabled = totalMatchedCount > 0 && selectedPackages.isNotEmpty(),
-                shape = RoundedCornerShape(16.dp)
+                enabled = selectedPackages.isNotEmpty(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+                shape = RoundedCornerShape(16.dp),
             ) {
                 Text(stringResource(R.string.obscura_add_selected, selectedPackages.size))
             }
-        },
-        dismissButton = {
-            OutlinedButton(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text(stringResource(R.string.obscura_cancel))
-            }
         }
-    )
+    }
 }
 
 @Composable

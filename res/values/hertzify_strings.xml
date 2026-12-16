@@ -321,7 +321,7 @@
     <string name="obscura_search_apps_hint">Search apps</string>
     <string name="obscura_clear">Clear</string>
     <string name="obscura_back">Back</string>
-    <string name="obscura_cancel">Cancel</string>
+    <string name="obscura_saved">Saved</string>
     <string name="obscura_hero_title" translatable="false">Obscura Privacy</string>
     <string name="obscura_hero_none">No protected apps configured</string>
     <string name="obscura_hero_summary">%1$d protected (%2$d scoped • %3$d hidden)</string>
@@ -340,9 +340,10 @@
     <string name="obscura_launch_app">Launch App</string>
     <string name="obscura_force_stop">Force Stop</string>
     <string name="obscura_force_stopped">Force stopped %1$s</string>
+    <string name="obscura_summary_off">Off</string>
+    <string name="obscura_summary_count">%1$d/%2$d on</string>
+    <string name="obscura_summary_scope">%1$s · %2$d apps</string>
     <string name="obscura_scope_title">Target Scope &amp; Hide List</string>
-    <string name="obscura_scope_subtitle">Control which applications this app is allowed or forbidden to see via PackageManager.</string>
-    <string name="obscura_scope_mode">Scope Mode</string>
     <string name="obscura_mode_disabled">Disabled</string>
     <string name="obscura_mode_blacklist">Blacklist</string>
     <string name="obscura_mode_whitelist">Whitelist</string>
@@ -353,7 +354,6 @@
     <string name="obscura_hide_scope_picker">Hide Scope App Picker</string>
     <string name="obscura_configure_scope">Configure Scope App List (%1$d selected)</string>
     <string name="obscura_isolation_title">Hardware &amp; Storage Isolation</string>
-    <string name="obscura_isolation_subtitle">Control networking, storage access, and private data isolation.</string>
     <string name="obscura_master_isolation">Enable Master Isolation</string>
     <string name="obscura_master_isolation_desc">Activate isolation sandbox for this app</string>
     <string name="obscura_restrict_internet">Restrict Internet Access</string>
@@ -363,7 +363,6 @@
     <string name="obscura_force_data_isolation">Force Data Isolation</string>
     <string name="obscura_force_data_isolation_desc">Isolate internal app data storage</string>
     <string name="obscura_spoof_title">Settings Spoofing &amp; Stealth</string>
-    <string name="obscura_spoof_subtitle">Conceal developer environment and security states from this app.</string>
     <string name="obscura_toggle_all_spoofs">Toggle All Spoofs</string>
     <string name="obscura_spoof_adb">Spoof ADB Debugging</string>
     <string name="obscura_spoof_dev_options">Spoof Developer Options</string>
@@ -372,7 +371,6 @@
     <string name="obscura_spoof_usb_verify">Spoof USB App Verification</string>
     <string name="obscura_spoof_accessibility">Spoof Accessibility Services</string>
     <string name="obscura_visibility_title">App Visibility &amp; Concealment</string>
-    <string name="obscura_visibility_subtitle">Conceal this application from system launchers or other apps.</string>
     <string name="obscura_hide_launcher">Hide from Launcher</string>
     <string name="obscura_hide_launcher_desc">Remove app icon from home screen and app drawer</string>
     <string name="obscura_included_in_global">Included in Hide App Globally</string>
@@ -380,8 +378,6 @@
     <string name="obscura_detach_playstore_desc">Hide from Google Play Store to prevent automatic updates</string>
     <string name="obscura_hide_global">Hide App Globally</string>
     <string name="obscura_hide_global_desc">Hide package from other applications</string>
-    <string name="obscura_presets_title">Root &amp; Privacy Presets</string>
-    <string name="obscura_presets_none_detected">No known root or privacy apps detected on device</string>
     <string name="obscura_presets_detected">%1$d matching apps detected on your device</string>
     <string name="obscura_presets_empty">No known root tools, modules, or detectors are installed on your device.</string>
     <string name="obscura_no_apps_match_filter">No apps match current filter</string>
