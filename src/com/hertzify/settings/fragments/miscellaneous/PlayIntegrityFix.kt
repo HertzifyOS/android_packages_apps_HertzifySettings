@@ -16,6 +16,7 @@ import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,9 +41,11 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
@@ -899,6 +902,7 @@ fun PlayIntegrityFixScreen() {
     var busyLabel by remember { mutableStateOf("") }
     var showDevices by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     val hasConfig = activeConfig.keys.any {
@@ -1003,6 +1007,13 @@ fun PlayIntegrityFixScreen() {
     }
 
     val targetLabel = if (device.isNotEmpty()) DEVICE_MODEL_MAP[device] ?: device else series.label
+    val targetRowLabel = if (device.isEmpty()) {
+        stringResource(R.string.spoof_pif_device_any, series.label)
+    } else {
+        "${DEVICE_MODEL_MAP[device] ?: device} ($device)"
+    }
+    val photosOn = PlayIntegrityFix.isFlagOn(activeConfig, PifKeys.PHOTOS)
+    val advancedOn = PlayIntegrityFix.ADVANCED_FLAGS.keys.count { PlayIntegrityFix.isFlagOn(activeConfig, it) }
 
     Column(
         modifier = Modifier
@@ -1028,6 +1039,35 @@ fun PlayIntegrityFixScreen() {
             lines = freshness,
             expired = expired
         )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { importLauncher.launch(arrayOf("*/*")) },
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.spoof_pif_import_title))
+            }
+            OutlinedButton(
+                onClick = { confirmDelete = true },
+                enabled = hasConfig && !busy,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                )
+            ) {
+                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.spoof_pif_delete_button))
+            }
+        }
 
         SectionTitle(stringResource(R.string.spoof_pif_section_fetch))
 
@@ -1092,15 +1132,17 @@ fun PlayIntegrityFixScreen() {
                 }
 
                 PrefItem(
-                    title = stringResource(R.string.spoof_pif_device_label),
-                    summary = if (device.isEmpty()) {
-                        stringResource(R.string.spoof_pif_device_any, series.label)
-                    } else {
-                        "${DEVICE_MODEL_MAP[device] ?: device} ($device)"
-                    },
+                    title = targetRowLabel,
                     icon = Icons.Default.Fingerprint,
                     enabled = !busy,
-                    onClick = { openDevicePicker() }
+                    onClick = { openDevicePicker() },
+                    trailing = {
+                        Icon(
+                            Icons.Default.ArrowDropDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 )
 
                 Button(
@@ -1126,59 +1168,20 @@ fun PlayIntegrityFixScreen() {
             }
         }
 
-        SectionTitle(stringResource(R.string.spoof_pif_category))
+        if (hasConfig) {
+            SectionTitle(stringResource(R.string.spoof_pif_properties))
 
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = { importLauncher.launch(arrayOf("*/*")) },
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.spoof_pif_import_title))
-                }
-                OutlinedButton(
-                    onClick = { confirmDelete = true },
-                    enabled = hasConfig && !busy,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    )
-                ) {
-                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.spoof_pif_delete_button))
-                }
-            }
+            PrefItem(
+                title = stringResource(R.string.spoof_pif_properties),
+                summary = "${activeConfig.keys.count { !it.startsWith("spoof") && it != PifKeys.DEBUG && it != PifKeys.VERBOSE_LOGS }} values",
+                icon = Icons.Default.Info,
+                enabled = !busy,
+                onClick = { showDetails = true }
+            )
         }
-
-        PrefItem(
-            title = stringResource(R.string.spoof_pif_properties),
-            summary = if (hasConfig) {
-                activeConfig["MODEL"] ?: stringResource(R.string.spoof_pif_unknown)
-            } else {
-                stringResource(R.string.spoof_pif_no_config)
-            },
-            icon = Icons.Default.Info,
-            enabled = hasConfig,
-            onClick = { showDetails = true }
-        )
 
         SectionTitle(stringResource(R.string.spoof_pif_options_category))
 
-        val photosOn = PlayIntegrityFix.isFlagOn(activeConfig, PifKeys.PHOTOS)
         PrefItem(
             title = stringResource(R.string.spoof_pif_photos_title),
             summary = stringResource(R.string.spoof_pif_photos_summary),
@@ -1196,37 +1199,53 @@ fun PlayIntegrityFixScreen() {
         )
 
         if (hasConfig) {
-            SectionTitle(stringResource(R.string.spoof_pif_advanced))
-
-            PlayIntegrityFix.ADVANCED_FLAGS.keys.forEach { key ->
-                val on = PlayIntegrityFix.isFlagOn(activeConfig, key)
-                val (titleRes, summaryRes) = advancedFlagStrings(key)
-                val rowEnabled = !busy &&
-                    !(key == PifKeys.SPOOF_VENDING_SDK && PlayIntegrityFix.isFlagOn(activeConfig, PifKeys.SPOOF_VENDING_BUILD))
-
-                PrefItem(
-                    title = stringResource(titleRes),
-                    summary = stringResource(summaryRes),
-                    highlight = on,
-                    enabled = rowEnabled,
-                    trailing = {
-                        SwitchWithCheck(
-                            checked = on,
-                            enabled = rowEnabled,
-                            onCheckedChange = { toggleFlag(key, it) }
-                        )
-                    },
-                    onClick = { toggleFlag(key, !on) }
-                )
-            }
-
             PrefItem(
-                title = stringResource(R.string.spoof_pif_reset_defaults),
-                summary = stringResource(R.string.spoof_pif_reset_defaults_summary),
-                icon = Icons.Default.Refresh,
+                title = stringResource(R.string.spoof_pif_advanced),
+                summary = "$advancedOn/${PlayIntegrityFix.ADVANCED_FLAGS.size} on",
                 enabled = !busy,
-                onClick = { resetFlags() }
+                trailing = {
+                    Icon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        modifier = Modifier.rotate(if (showAdvanced) 180f else 0f)
+                    )
+                },
+                onClick = { showAdvanced = !showAdvanced }
             )
+
+            AnimatedVisibility(visible = showAdvanced) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PlayIntegrityFix.ADVANCED_FLAGS.keys.forEach { key ->
+                        val on = PlayIntegrityFix.isFlagOn(activeConfig, key)
+                        val (titleRes, summaryRes) = advancedFlagStrings(key)
+                        val rowEnabled = !busy &&
+                            !(key == PifKeys.SPOOF_VENDING_SDK && PlayIntegrityFix.isFlagOn(activeConfig, PifKeys.SPOOF_VENDING_BUILD))
+
+                        PrefItem(
+                            title = stringResource(titleRes),
+                            summary = stringResource(summaryRes),
+                            highlight = on,
+                            enabled = rowEnabled,
+                            trailing = {
+                                SwitchWithCheck(
+                                    checked = on,
+                                    enabled = rowEnabled,
+                                    onCheckedChange = { toggleFlag(key, it) }
+                                )
+                            },
+                            onClick = { toggleFlag(key, !on) }
+                        )
+                    }
+
+                    PrefItem(
+                        title = stringResource(R.string.spoof_pif_reset_defaults),
+                        summary = stringResource(R.string.spoof_pif_reset_defaults_summary),
+                        icon = Icons.Default.Refresh,
+                        enabled = !busy,
+                        onClick = { resetFlags() }
+                    )
+                }
+            }
         }
     }
 
