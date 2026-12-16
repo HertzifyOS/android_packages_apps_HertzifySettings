@@ -73,7 +73,7 @@ private const val TAG = "PlayIntegrityFix"
 
 private object PifKeys {
     const val CONFIG = "spoof_pif_config"
-    const val PHOTOS = "spoof_pif_photos"
+    const val PHOTOS = "spoofPhotos"
     const val PREF_SERIES = "spoof_pif_series"
     const val PREF_DEVICE = "spoof_pif_device"
     const val PREF_CHANNEL = "spoof_pif_channel"
@@ -238,7 +238,7 @@ class PlayIntegrityFix : SettingsPreferenceFragment() {
         )
 
         private val PRESERVED_KEYS: Set<String> =
-            ADVANCED_FLAGS.keys + listOf(PifKeys.DEBUG, PifKeys.VERBOSE_LOGS)
+            ADVANCED_FLAGS.keys + listOf(PifKeys.PHOTOS, PifKeys.DEBUG, PifKeys.VERBOSE_LOGS)
 
         fun readConfig(context: Context): Map<String, String> {
             val content = Settings.Secure.getString(context.contentResolver, PifKeys.CONFIG)
@@ -252,19 +252,11 @@ class PlayIntegrityFix : SettingsPreferenceFragment() {
         fun isFlagOn(config: Map<String, String>, key: String): Boolean =
             config[key]?.let { it == "true" || it == "1" } ?: (ADVANCED_FLAGS[key] ?: false)
 
-        fun isPhotosSpoofed(context: Context): Boolean =
-            Settings.Secure.getInt(context.contentResolver, PifKeys.PHOTOS, 1) != 0
-
-        fun setPhotosSpoofed(context: Context, enabled: Boolean) {
-            Settings.Secure.putInt(context.contentResolver, PifKeys.PHOTOS, if (enabled) 1 else 0)
-            restartTargetPackages(context, includePhotos = true)
-        }
-
         fun updateConfig(context: Context, key: String, value: Any) {
             val json = currentJson(context)
             json.put(key, value)
             writeConfig(context, json)
-            restartTargetPackages(context)
+            restartTargetPackages(context, includePhotos = key == PifKeys.PHOTOS)
         }
 
         fun resetAdvancedFlags(context: Context) {
@@ -282,13 +274,17 @@ class PlayIntegrityFix : SettingsPreferenceFragment() {
             require(!bytes.contains(0.toByte())) { context.getString(R.string.spoof_pif_import_binary) }
 
             val json = normalizePifPayload(context, bytes.toString(StandardCharsets.UTF_8))
+            readConfig(context)[PifKeys.PHOTOS]?.let { photos ->
+                if (!json.has(PifKeys.PHOTOS)) json.put(PifKeys.PHOTOS, photos)
+            }
             writeConfig(context, json)
             restartTargetPackages(context)
         }
 
         fun deleteConfig(context: Context) {
-            writeConfig(context, null)
-            restartTargetPackages(context)
+            val photos = readConfig(context)[PifKeys.PHOTOS]
+            writeConfig(context, photos?.let { JSONObject().put(PifKeys.PHOTOS, it) })
+            restartTargetPackages(context, includePhotos = true)
         }
 
         fun applyFetched(context: Context, fetched: JSONObject) {
@@ -887,7 +883,6 @@ fun PlayIntegrityFixScreen() {
     val scope = rememberCoroutineScope()
 
     var activeConfig by remember { mutableStateOf(PlayIntegrityFix.readConfig(context)) }
-    var isSpoofPhotos by remember { mutableStateOf(PlayIntegrityFix.isPhotosSpoofed(context)) }
     var series by remember {
         mutableStateOf(PixelSeries.fromId(Settings.Secure.getString(context.contentResolver, PifKeys.PREF_SERIES)))
     }
@@ -922,7 +917,6 @@ fun PlayIntegrityFixScreen() {
 
     fun refresh() {
         activeConfig = PlayIntegrityFix.readConfig(context)
-        isSpoofPhotos = PlayIntegrityFix.isPhotosSpoofed(context)
     }
 
     fun loadCatalog(force: Boolean) {
@@ -1184,26 +1178,21 @@ fun PlayIntegrityFixScreen() {
 
         SectionTitle(stringResource(R.string.spoof_pif_options_category))
 
+        val photosOn = PlayIntegrityFix.isFlagOn(activeConfig, PifKeys.PHOTOS)
         PrefItem(
             title = stringResource(R.string.spoof_pif_photos_title),
             summary = stringResource(R.string.spoof_pif_photos_summary),
             icon = Icons.Default.Image,
-            highlight = isSpoofPhotos,
+            highlight = photosOn,
             enabled = !busy,
             trailing = {
                 SwitchWithCheck(
-                    checked = isSpoofPhotos,
+                    checked = photosOn,
                     enabled = !busy,
-                    onCheckedChange = { checked ->
-                        PlayIntegrityFix.setPhotosSpoofed(context, checked)
-                        refresh()
-                    }
+                    onCheckedChange = { toggleFlag(PifKeys.PHOTOS, it) }
                 )
             },
-            onClick = {
-                PlayIntegrityFix.setPhotosSpoofed(context, !isSpoofPhotos)
-                refresh()
-            }
+            onClick = { toggleFlag(PifKeys.PHOTOS, !photosOn) }
         )
 
         if (hasConfig) {
