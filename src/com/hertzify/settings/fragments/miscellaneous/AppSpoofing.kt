@@ -6,25 +6,27 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 import android.view.LayoutInflater
+import android.view.Menu
+import android.view.MenuInflater
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,15 +35,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -49,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
 import com.android.internal.logging.nano.MetricsProto
 import com.android.settings.R
 import com.android.settings.SettingsPreferenceFragment
@@ -58,14 +61,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
-private const val TAG = "AppSpoofController"
-private const val CACHE_TTL_MS = 24L * 60 * 60 * 1000
-private const val HTTP_TIMEOUT_MS = 8_000
-private const val REMOTE_SYNC_URL =
-    "https://raw.githubusercontent.com/HertzifyOS/OTA/refs/heads/main/data/appspoofing/app_spoof_presets.json"
+private const val TAG = "AppSpoofing"
+private const val MAX_IMPORT_BYTES = 512 * 1024
 
 private val ItemShape = RoundedCornerShape(20.dp)
 private val ButtonShape = RoundedCornerShape(16.dp)
@@ -73,8 +71,6 @@ private val ButtonShape = RoundedCornerShape(16.dp)
 private object AppKeys {
     const val CONFIG = "spoof_appprops_config"
     const val USER_PRESETS = "app_spoofing_user_presets"
-    const val PRESET_CACHE = "app_spoofing_preset_cache"
-    const val PRESET_TIMESTAMP = "app_spoofing_preset_timestamp"
 }
 
 data class AppConfig(val packageName: String, val props: Map<String, String>)
@@ -120,18 +116,17 @@ private fun JSONObject.toAppConfigs(): List<AppConfig> =
 private fun JSONObject.toProfile(custom: Boolean): DeviceProfile =
     DeviceProfile(getString("name"), getJSONObject("props").toStringMap(), custom)
 
-private fun parseSpoofJson(text: String, defaultCustom: Boolean): Pair<List<AppConfig>, List<DeviceProfile>> =
-    runCatching {
-        val json = JSONObject(text)
-        val apps = json.optJSONObject("apps")?.toAppConfigs().orEmpty()
-        val profiles = json.optJSONArray("profiles")?.let { arr ->
-            List(arr.length()) { i -> arr.getJSONObject(i).let { it.toProfile(it.optBoolean("isCustom", defaultCustom)) } }
-        }.orEmpty()
-        apps to profiles
-    }.getOrDefault(emptyList<AppConfig>() to emptyList<DeviceProfile>())
+private fun parseSpoofJson(text: String): Pair<List<AppConfig>, List<DeviceProfile>> {
+    val json = JSONObject(text)
+    val apps = json.optJSONObject("apps")?.toAppConfigs().orEmpty()
+    val profiles = json.optJSONArray("profiles")?.let { arr ->
+        List(arr.length()) { i -> arr.getJSONObject(i).toProfile(custom = true) }
+    }.orEmpty()
+    return apps to profiles
+}
 
-private fun mergeProfiles(custom: List<DeviceProfile>, remote: List<DeviceProfile>): List<DeviceProfile> =
-    (AppSpoofConstants.DEFAULT_PROFILES + remote + custom).distinctBy { it.name }
+private fun mergeProfiles(custom: List<DeviceProfile>): List<DeviceProfile> =
+    (AppSpoofConstants.DEFAULT_PROFILES + custom).distinctBy { it.name }
 
 private fun loadInstalledApps(pm: PackageManager): List<AppPickerEntry> =
     pm.getInstalledApplications(PackageManager.GET_META_DATA)
@@ -149,17 +144,16 @@ class AppSpoofController(private val context: Context) {
 
     private val resolver = context.contentResolver
 
-    private fun secure(key: String): String? = Settings.Secure.getString(resolver, key)
-
-    private fun putSecure(key: String, value: String?) = Settings.Secure.putString(resolver, key, value)
-
-    private fun isCacheValid(): Boolean {
-        val last = Settings.Secure.getLong(resolver, AppKeys.PRESET_TIMESTAMP, 0L)
-        return (System.currentTimeMillis() - last) in 0 until CACHE_TTL_MS
+    private fun putSecure(key: String, value: String?) {
+        Settings.Secure.putString(resolver, key, value)
     }
 
+    fun installedPackages(): Set<String> =
+        context.packageManager.getInstalledPackages(0).mapTo(HashSet()) { it.packageName }
+
     suspend fun readConfig(): Pair<Boolean, List<AppConfig>> = withContext(Dispatchers.IO) {
-        val raw = secure(AppKeys.CONFIG) ?: return@withContext false to emptyList<AppConfig>()
+        val raw = Settings.Secure.getString(resolver, AppKeys.CONFIG)
+            ?: return@withContext false to emptyList<AppConfig>()
         runCatching {
             val json = JSONObject(raw)
             json.optBoolean("enabled", false) to json.optJSONObject("apps")?.toAppConfigs().orEmpty()
@@ -168,24 +162,22 @@ class AppSpoofController(private val context: Context) {
     }
 
     suspend fun writeConfig(enabled: Boolean, apps: List<AppConfig>) = withContext(Dispatchers.IO) {
-        runCatching {
-            val appsJson = JSONObject()
-            apps.forEach { appsJson.put(it.packageName, JSONObject(it.props)) }
-            putSecure(AppKeys.CONFIG, JSONObject().put("enabled", enabled).put("apps", appsJson).toString(2))
-        }.onFailure { Log.e(TAG, "writeConfig", it) }
-        Unit
+        val appsJson = JSONObject()
+        apps.forEach { appsJson.put(it.packageName, JSONObject(it.props)) }
+        putSecure(AppKeys.CONFIG, JSONObject().put("enabled", enabled).put("apps", appsJson).toString(2))
     }
 
-    suspend fun readProfiles(): List<DeviceProfile> = withContext(Dispatchers.IO) {
-        val raw = secure(AppKeys.USER_PRESETS) ?: return@withContext emptyList<DeviceProfile>()
+    suspend fun readCustomProfiles(): List<DeviceProfile> = withContext(Dispatchers.IO) {
+        val raw = Settings.Secure.getString(resolver, AppKeys.USER_PRESETS)
+            ?: return@withContext emptyList<DeviceProfile>()
         runCatching {
             val arr = JSONArray(raw)
             List(arr.length()) { i -> arr.getJSONObject(i).toProfile(custom = true) }
-        }.onFailure { Log.e(TAG, "readProfiles", it) }
+        }.onFailure { Log.e(TAG, "readCustomProfiles", it) }
             .getOrDefault(emptyList())
     }
 
-    suspend fun writeProfiles(profiles: List<DeviceProfile>) = withContext(Dispatchers.IO) {
+    suspend fun writeCustomProfiles(profiles: List<DeviceProfile>) = withContext(Dispatchers.IO) {
         val arr = JSONArray()
         profiles.filter { it.isCustom }.forEach {
             arr.put(JSONObject().put("name", it.name).put("props", JSONObject(it.props)))
@@ -193,41 +185,131 @@ class AppSpoofController(private val context: Context) {
         putSecure(AppKeys.USER_PRESETS, arr.toString())
     }
 
-    suspend fun fetchRemoteData(forceRefresh: Boolean = false): Pair<List<AppConfig>, List<DeviceProfile>> =
-        withContext(Dispatchers.IO) {
-            val cached = secure(AppKeys.PRESET_CACHE).orEmpty()
-            if (!forceRefresh && cached.isNotBlank() && isCacheValid()) {
-                return@withContext parseSpoofJson(cached, defaultCustom = false)
-            }
-            runCatching {
-                val connection = (URL(REMOTE_SYNC_URL).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = HTTP_TIMEOUT_MS
-                    readTimeout = HTTP_TIMEOUT_MS
-                }
-                val text = try {
-                    connection.inputStream.bufferedReader().use { it.readText() }
-                } finally {
-                    connection.disconnect()
-                }
-                check(text.isNotBlank()) { "Empty response" }
-                putSecure(AppKeys.PRESET_CACHE, text)
-                Settings.Secure.putLong(resolver, AppKeys.PRESET_TIMESTAMP, System.currentTimeMillis())
-                parseSpoofJson(text, defaultCustom = false)
-            }.getOrElse { parseSpoofJson(cached, defaultCustom = false) }
+    suspend fun exportTo(uri: Uri): Unit = withContext(Dispatchers.IO) {
+        val (enabled, apps) = readConfig()
+        val profiles = readCustomProfiles()
+        val json = JSONObject()
+            .put("enabled", enabled)
+            .put("apps", JSONObject().apply {
+                apps.forEach { put(it.packageName, JSONObject(it.props)) }
+            })
+            .put("profiles", JSONArray().apply {
+                profiles.forEach { put(JSONObject().put("name", it.name).put("props", JSONObject(it.props))) }
+            })
+            .toString(2)
+        val output = context.contentResolver.openOutputStream(uri, "wt")
+            ?: error("Unable to open destination")
+        output.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+    }
+
+    suspend fun importFrom(uri: Uri): Unit = withContext(Dispatchers.IO) {
+        val text = context.contentResolver.openInputStream(uri)?.use { input ->
+            val bytes = input.readBytes()
+            require(bytes.size <= MAX_IMPORT_BYTES) { "Config file is too large" }
+            bytes.decodeToString()
+        }.orEmpty()
+        require(text.isNotBlank()) { context.getString(R.string.spoof_ap_import_empty) }
+
+        val (apps, profiles) = parseSpoofJson(text)
+        require(apps.isNotEmpty() || profiles.isNotEmpty()) {
+            context.getString(R.string.spoof_ap_import_empty)
         }
+
+        val installed = installedPackages()
+        val currentEnabled = readConfig().first
+        val importedEnabled = JSONObject(text).optBoolean("enabled", currentEnabled)
+        writeConfig(importedEnabled, apps.filter { it.packageName in installed })
+
+        val importedNames = profiles.mapTo(HashSet()) { it.name }
+        writeCustomProfiles(readCustomProfiles().filterNot { it.name in importedNames } + profiles)
+    }
 }
 
 class AppSpoofing : SettingsPreferenceFragment() {
 
     private val controller by lazy { AppSpoofController(requireContext()) }
+    private val reloadTrigger = mutableStateOf(0)
+
+    private val importLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) performImport(uri) }
+
+    private val exportLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> if (uri != null) performExport(uri) }
 
     override fun getMetricsCategory(): Int = MetricsProto.MetricsEvent.HERTZIFY
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requireActivity().title = getString(R.string.spoof_ap_title)
+        setHasOptionsMenu(true)
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu, inflater: MenuInflater) {
+        menu.add(0, 1, 0, R.string.spoof_ap_import).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+        menu.add(0, 2, 0, R.string.spoof_ap_export).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+        super.onCreateOptionsMenu(menu, inflater)
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
+        1 -> {
+            importLauncher.launch(arrayOf("application/json", "*/*"))
+            true
+        }
+        2 -> {
+            exportLauncher.launch("app_spoofing.json")
+            true
+        }
+        else -> super.onOptionsItemSelected(item)
+    }
+
+    private fun performImport(uri: Uri) {
+        val context = requireContext()
+        lifecycleScope.launch {
+            val ok = runCatching { controller.importFrom(uri) }
+                .onFailure { Log.e(TAG, "import failed", it) }
+                .isSuccess
+            if (ok) reloadTrigger.value += 1
+            if (isAdded) {
+                Toast.makeText(
+                    context,
+                    if (ok) R.string.spoof_ap_import_success else R.string.spoof_ap_import_failed,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun performExport(uri: Uri) {
+        val context = requireContext()
+        lifecycleScope.launch {
+            val ok = runCatching { controller.exportTo(uri) }
+                .onFailure { Log.e(TAG, "export failed", it) }
+                .isSuccess
+            if (isAdded) {
+                Toast.makeText(
+                    context,
+                    if (ok) R.string.spoof_ap_export_success else R.string.spoof_ap_export_failed,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
     ): View = ComposeView(requireContext()).apply {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        setContent { SettingsTheme { AppSpoofingMainScreen(controller, requireContext().packageManager) } }
+        setContent {
+            SettingsTheme {
+                AppSpoofingMainScreen(
+                    controller = controller,
+                    pm = requireContext().packageManager,
+                    reloadKey = reloadTrigger.value
+                )
+            }
+        }
     }
 }
 
@@ -242,10 +324,14 @@ private class PropsForm(props: Map<String, String> = emptyMap()) {
     init { load(props) }
 
     fun load(props: Map<String, String>) {
-        manufacturer = props[AppSpoofConstants.FIELD_MANUFACTURER].orEmpty()
-        model = props[AppSpoofConstants.FIELD_MODEL].orEmpty()
+        applyCore(props)
         extras.clear()
         props.forEach { (k, v) -> if (k !in AppSpoofConstants.CORE_KEYS) extras.add(k to v) }
+    }
+
+    fun applyCore(props: Map<String, String>) {
+        manufacturer = props[AppSpoofConstants.FIELD_MANUFACTURER].orEmpty()
+        model = props[AppSpoofConstants.FIELD_MODEL].orEmpty()
     }
 
     fun toProps(): Map<String, String> = buildMap {
@@ -256,30 +342,23 @@ private class PropsForm(props: Map<String, String> = emptyMap()) {
 }
 
 @Composable
-fun AppSpoofingMainScreen(controller: AppSpoofController, pm: PackageManager) {
+fun AppSpoofingMainScreen(controller: AppSpoofController, pm: PackageManager, reloadKey: Int) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
 
     var isMasterEnabled by remember { mutableStateOf(false) }
     var configs by remember { mutableStateOf<List<AppConfig>>(emptyList()) }
-    var profiles by remember { mutableStateOf<List<DeviceProfile>>(emptyList()) }
+    var customProfiles by remember { mutableStateOf<List<DeviceProfile>>(emptyList()) }
     var installedApps by remember { mutableStateOf<List<AppPickerEntry>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
-    var query by remember { mutableStateOf("") }
-    var showSystem by remember { mutableStateOf(false) }
-    var isAutoSyncing by remember { mutableStateOf(false) }
-    var expandedPackage by remember { mutableStateOf<String?>(null) }
-    var showProfileManager by remember { mutableStateOf(false) }
-    var pinned by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var showSystem by rememberSaveable { mutableStateOf(false) }
+    var showConfiguredOnly by rememberSaveable { mutableStateOf(false) }
+    var expandedPackage by rememberSaveable { mutableStateOf<String?>(null) }
+    var showProfileManager by rememberSaveable { mutableStateOf(false) }
 
-    val installedPkgs = remember(installedApps) { installedApps.mapTo(HashSet()) { it.packageName } }
+    val profiles = remember(customProfiles) { mergeProfiles(customProfiles) }
     val configMap = remember(configs) { configs.associateBy { it.packageName } }
-
-    fun applyApps(newApps: List<AppConfig>) {
-        configs = newApps
-        if (query.isEmpty()) pinned = newApps.mapTo(HashSet()) { it.packageName }
-    }
 
     fun persist(newConfigs: List<AppConfig>) {
         configs = newConfigs
@@ -290,99 +369,38 @@ fun AppSpoofingMainScreen(controller: AppSpoofController, pm: PackageManager) {
         persist(configs.filterNot { it.packageName == pkg } + listOfNotNull(props?.let { AppConfig(pkg, it) }))
     }
 
-    fun syncRemote() {
-        if (isAutoSyncing) return
-        scope.launch {
-            isAutoSyncing = true
-            try {
-                val (remoteApps, remoteProfiles) = controller.fetchRemoteData(forceRefresh = true)
-                if (remoteProfiles.isNotEmpty()) {
-                    profiles = mergeProfiles(profiles.filter { it.isCustom }, remoteProfiles)
-                }
-                val valid = remoteApps.filter { it.packageName in installedPkgs }
-                if (valid.isNotEmpty()) {
-                    controller.writeConfig(isMasterEnabled, valid)
-                    applyApps(valid)
-                }
-                context.toast(R.string.spoof_ap_auto_sync_success)
-            } finally {
-                isAutoSyncing = false
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadKey) {
+        isLoading = true
         val apps = withContext(Dispatchers.IO) { loadInstalledApps(pm) }
         installedApps = apps
-        val valid = apps.mapTo(HashSet()) { it.packageName }
-
         val (enabled, saved) = controller.readConfig()
+        val valid = apps.mapTo(HashSet()) { it.packageName }
         val cleaned = saved.filter { it.packageName in valid }
         if (cleaned.size != saved.size) controller.writeConfig(enabled, cleaned)
-
         isMasterEnabled = enabled
         configs = cleaned
-        pinned = cleaned.mapTo(HashSet()) { it.packageName }
-
-        val (_, remote) = controller.fetchRemoteData()
-        profiles = mergeProfiles(controller.readProfiles(), remote)
+        customProfiles = controller.readCustomProfiles()
         isLoading = false
     }
 
-    LaunchedEffect(query) {
-        if (query.isEmpty()) pinned = configs.mapTo(HashSet()) { it.packageName }
-    }
-
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            runCatching {
-                val (apps, imported) = withContext(Dispatchers.IO) {
-                    val text = context.contentResolver.openInputStream(uri)
-                        ?.use { it.readBytes().decodeToString() }.orEmpty()
-                    parseSpoofJson(text, defaultCustom = true)
-                }
-                check(apps.isNotEmpty() || imported.isNotEmpty()) {
-                    context.getString(R.string.spoof_ap_import_empty)
-                }
-                if (apps.isNotEmpty()) {
-                    val valid = apps.filter { it.packageName in installedPkgs }
-                    controller.writeConfig(isMasterEnabled, valid)
-                    applyApps(valid)
-                }
-                if (imported.isNotEmpty()) {
-                    val merged = (profiles + imported).distinctBy { it.name }
-                    profiles = merged
-                    controller.writeProfiles(merged)
-                }
-            }.onSuccess {
-                context.toast(R.string.spoof_ap_import_success)
-            }.onFailure {
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.spoof_ap_import_failed, it.message.orEmpty()),
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-    }
-
-    val filteredApps = remember(query, showSystem, installedApps, pinned) {
+    val filteredApps = remember(query, showSystem, showConfiguredOnly, installedApps, configMap) {
         installedApps.asSequence()
-            .filter { showSystem || !it.isSystem || it.packageName in pinned }
-            .filter { query.isEmpty() || it.label.contains(query, true) || it.packageName.contains(query, true) }
+            .filter { app ->
+                val configured = app.packageName in configMap
+                (!showConfiguredOnly || configured) &&
+                    (showSystem || !app.isSystem || configured) &&
+                    (query.isEmpty() || app.label.contains(query, true) || app.packageName.contains(query, true))
+            }
             .sortedWith(
-                compareByDescending<AppPickerEntry> { it.packageName in pinned }
+                compareByDescending<AppPickerEntry> { it.packageName in configMap }
                     .thenBy { it.label.lowercase() }
             )
             .toList()
     }
 
     LazyColumn(
-        state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .nestedScroll(rememberNestedScrollInteropConnection())
             .navigationBarsPadding()
             .padding(horizontal = 16.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
@@ -390,7 +408,6 @@ fun AppSpoofingMainScreen(controller: AppSpoofController, pm: PackageManager) {
     ) {
         item {
             HeaderCard(
-                title = stringResource(R.string.spoof_ap_title),
                 summary = when {
                     !isMasterEnabled -> stringResource(R.string.spoof_ap_disabled)
                     configs.isNotEmpty() -> stringResource(R.string.spoof_ap_configured_apps, configs.size)
@@ -402,32 +419,6 @@ fun AppSpoofingMainScreen(controller: AppSpoofController, pm: PackageManager) {
                     scope.launch { controller.writeConfig(checked, configs) }
                 }
             )
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
-                    modifier = Modifier.weight(1f),
-                    shape = ButtonShape
-                ) {
-                    Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.spoof_ap_import), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = { showProfileManager = true },
-                    modifier = Modifier.weight(1f),
-                    shape = ButtonShape
-                ) {
-                    Icon(Icons.Default.Devices, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.spoof_ap_manage_profiles), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
         }
 
         item {
@@ -452,29 +443,26 @@ fun AppSpoofingMainScreen(controller: AppSpoofController, pm: PackageManager) {
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilterChip(
+                    selected = showConfiguredOnly,
+                    onClick = { showConfiguredOnly = !showConfiguredOnly },
+                    label = { Text(stringResource(R.string.spoof_ap_configured)) }
+                )
+                FilterChip(
                     selected = showSystem,
                     onClick = { showSystem = !showSystem },
-                    label = { Text(stringResource(R.string.spoof_ap_system_apps)) },
-                    leadingIcon = if (showSystem) {
-                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                    } else {
-                        null
-                    }
+                    label = { Text(stringResource(R.string.spoof_ap_system_apps)) }
                 )
-                FilledTonalButton(
-                    onClick = { syncRemote() },
-                    enabled = !isAutoSyncing,
-                    shape = ButtonShape
-                ) {
-                    Text(
-                        text = stringResource(
-                            if (isAutoSyncing) R.string.spoof_ap_syncing else R.string.spoof_ap_auto_sync
-                        ),
-                        style = MaterialTheme.typography.labelLarge
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { showProfileManager = true }) {
+                    Text(stringResource(R.string.spoof_ap_manage_profiles_count, profiles.size))
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -510,9 +498,9 @@ fun AppSpoofingMainScreen(controller: AppSpoofController, pm: PackageManager) {
         ProfileManagerSheet(
             profiles = profiles,
             onDismiss = { showProfileManager = false },
-            onSaveProfiles = { newProfiles ->
-                profiles = newProfiles
-                scope.launch { controller.writeProfiles(newProfiles) }
+            onSaveCustom = { newCustom ->
+                customProfiles = newCustom
+                scope.launch { controller.writeCustomProfiles(newCustom) }
             }
         )
     }
@@ -528,20 +516,15 @@ private fun AppSpoofItem(
     onSave: (Map<String, String>?) -> Unit
 ) {
     val context = LocalContext.current
-    val pm = context.packageManager
     val enabled = config != null
-
     val form = remember(config) { PropsForm(config?.props.orEmpty()) }
-    var attempted by remember(app.packageName) { mutableStateOf(false) }
-    var showProfilePicker by remember { mutableStateOf(false) }
-
-    val configSummary = config?.let {
-        DeviceProfile(app.packageName, it.props).summary
-    }.orEmpty()
+    var attempted by rememberSaveable(app.packageName) { mutableStateOf(false) }
+    var showAdvanced by rememberSaveable(app.packageName) { mutableStateOf(false) }
 
     val icon by produceState<Drawable?>(null, app.packageName) {
-        value = withContext(Dispatchers.IO) { runCatching { app.info.loadIcon(pm) }.getOrNull() }
+        value = withContext(Dispatchers.IO) { runCatching { app.info.loadIcon(context.packageManager) }.getOrNull() }
     }
+    val summary = config?.let { DeviceProfile(app.packageName, it.props).summary }.orEmpty()
 
     Surface(
         modifier = Modifier.fillMaxWidth().animateContentSize(),
@@ -576,7 +559,7 @@ private fun AppSpoofItem(
                     )
                     Text(
                         text = if (enabled) {
-                            configSummary.ifEmpty { stringResource(R.string.spoof_ap_configured) }
+                            summary.ifEmpty { stringResource(R.string.spoof_ap_configured) }
                         } else {
                             app.packageName
                         },
@@ -589,16 +572,12 @@ private fun AppSpoofItem(
                 Checkbox(
                     checked = enabled,
                     onCheckedChange = { checked ->
-                        when {
-                            !checked -> {
-                                onSave(null)
-                                onExpandedChange(false)
-                            }
-                            form.isValid -> {
-                                onSave(form.toProps())
-                                onExpandedChange(true)
-                            }
-                            else -> onExpandedChange(true)
+                        if (checked) {
+                            onExpandedChange(true)
+                            if (form.isValid) onSave(form.toProps())
+                        } else {
+                            onSave(null)
+                            onExpandedChange(false)
                         }
                     }
                 )
@@ -606,52 +585,81 @@ private fun AppSpoofItem(
 
             AnimatedVisibility(visible = expanded) {
                 Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-                    PropsEditor(form, showError = attempted)
+                    Text(
+                        text = stringResource(R.string.spoof_ap_profile_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        profiles.forEach { profile ->
+                            FilterChip(
+                                selected = form.manufacturer == profile.props[AppSpoofConstants.FIELD_MANUFACTURER] &&
+                                    form.model == profile.props[AppSpoofConstants.FIELD_MODEL],
+                                onClick = { form.applyCore(profile.props) },
+                                label = { Text(profile.name, maxLines = 1) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    CoreFields(form = form, showError = attempted)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAdvanced = !showAdvanced }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.spoof_ap_advanced_count, form.extras.size),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (showAdvanced) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
+                            contentDescription = null
+                        )
+                    }
+                    AnimatedVisibility(visible = showAdvanced) {
+                        ExtraProps(form = form)
+                    }
+
                     Spacer(Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            onClick = { showProfilePicker = true },
+                            onClick = { onExpandedChange(false) },
+                            modifier = Modifier.weight(1f),
                             shape = ButtonShape
                         ) {
-                            Text(stringResource(R.string.spoof_ap_use_profile))
+                            Text(stringResource(android.R.string.cancel))
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { onExpandedChange(false) }) {
-                                Text(stringResource(android.R.string.cancel))
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Button(
-                                onClick = {
-                                    if (form.isValid) {
-                                        onSave(form.toProps())
-                                        onExpandedChange(false)
-                                    } else {
-                                        attempted = true
-                                        context.toast(R.string.spoof_ap_required)
-                                    }
-                                },
-                                shape = ButtonShape
-                            ) {
-                                Text(stringResource(R.string.spoof_ap_save))
-                            }
+                        Button(
+                            onClick = {
+                                if (form.isValid) {
+                                    onSave(form.toProps())
+                                    onExpandedChange(false)
+                                } else {
+                                    attempted = true
+                                    context.toast(R.string.spoof_ap_required)
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = ButtonShape
+                        ) {
+                            Text(stringResource(R.string.spoof_ap_save))
                         }
                     }
                 }
             }
-        }
-    }
-
-    if (showProfilePicker) {
-        Sheet(onDismiss = { showProfilePicker = false }) {
-            SheetTitle(stringResource(R.string.spoof_ap_select_profile))
-            ProfileList(profiles, onClick = {
-                form.load(it.props)
-                showProfilePicker = false
-            })
         }
     }
 }
@@ -660,10 +668,11 @@ private fun AppSpoofItem(
 private fun ProfileManagerSheet(
     profiles: List<DeviceProfile>,
     onDismiss: () -> Unit,
-    onSaveProfiles: (List<DeviceProfile>) -> Unit
+    onSaveCustom: (List<DeviceProfile>) -> Unit
 ) {
     val context = LocalContext.current
     val form = remember { PropsForm() }
+    val custom = profiles.filter { it.isCustom }
 
     var editorOpen by remember { mutableStateOf(false) }
     var editOriginal by remember { mutableStateOf<String?>(null) }
@@ -680,25 +689,18 @@ private fun ProfileManagerSheet(
 
     fun saveEditor() {
         val name = editName.trim()
-        when {
-            name.isEmpty() -> {
-                attempted = true
-                context.toast(R.string.spoof_ap_error_empty_name)
-                return
-            }
-            !form.isValid -> {
-                attempted = true
-                context.toast(R.string.spoof_ap_required)
-                return
-            }
+        if (name.isEmpty()) {
+            attempted = true
+            context.toast(R.string.spoof_ap_error_empty_name)
+            return
         }
-        val saved = DeviceProfile(name, form.toProps(), true)
-        val replaced = profiles.any { it.name == editOriginal }
-        val updated = profiles
-            .filterNot { it.name == name && it.name != editOriginal }
-            .map { if (it.name == editOriginal) saved else it }
-            .let { if (replaced) it else it + saved }
-        onSaveProfiles(updated)
+        if (!form.isValid) {
+            attempted = true
+            context.toast(R.string.spoof_ap_required)
+            return
+        }
+        val saved = DeviceProfile(name, form.toProps(), isCustom = true)
+        onSaveCustom(custom.filterNot { it.name == name || it.name == editOriginal } + saved)
         editorOpen = false
         context.toast(R.string.spoof_ap_profile_saved)
     }
@@ -720,7 +722,7 @@ private fun ProfileManagerSheet(
                 }
             ) { profile ->
                 if (profile.isCustom) {
-                    IconButton(onClick = { onSaveProfiles(profiles.filterNot { it.name == profile.name }) }) {
+                    IconButton(onClick = { onSaveCustom(custom.filterNot { it.name == profile.name }) }) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = stringResource(R.string.spoof_ap_delete),
@@ -773,16 +775,27 @@ private fun ProfileManagerSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
-                PropsEditor(form, showError = attempted, hints = true)
+                CoreFields(form = form, showError = attempted, showHints = true)
+                ExtraProps(form = form)
             }
 
             Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { editorOpen = false }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { editorOpen = false },
+                    modifier = Modifier.weight(1f),
+                    shape = ButtonShape
+                ) {
                     Text(stringResource(android.R.string.cancel))
                 }
-                Spacer(Modifier.width(8.dp))
-                Button(onClick = ::saveEditor, shape = ButtonShape) {
+                Button(
+                    onClick = ::saveEditor,
+                    modifier = Modifier.weight(1f),
+                    shape = ButtonShape
+                ) {
                     Text(stringResource(R.string.spoof_ap_save))
                 }
             }
@@ -791,7 +804,7 @@ private fun ProfileManagerSheet(
 }
 
 @Composable
-private fun HeaderCard(title: String, summary: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun HeaderCard(summary: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
@@ -818,7 +831,7 @@ private fun HeaderCard(title: String, summary: String, checked: Boolean, onCheck
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = title,
+                    text = stringResource(R.string.spoof_ap_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -953,13 +966,13 @@ private fun ProfileCard(profile: DeviceProfile, onClick: () -> Unit, trailing: @
 }
 
 @Composable
-private fun PropsEditor(form: PropsForm, showError: Boolean, hints: Boolean = false) {
+private fun CoreFields(form: PropsForm, showError: Boolean, showHints: Boolean = false) {
     Column(Modifier.fillMaxWidth()) {
         PropField(
             value = form.manufacturer,
             onValueChange = { form.manufacturer = it },
             label = stringResource(R.string.spoof_ap_key_manufacturer),
-            hint = if (hints) stringResource(R.string.spoof_ap_hint_manufacturer) else null,
+            hint = if (showHints) stringResource(R.string.spoof_ap_hint_manufacturer) else null,
             isError = showError && form.manufacturer.isBlank(),
             modifier = Modifier.fillMaxWidth()
         )
@@ -968,11 +981,16 @@ private fun PropsEditor(form: PropsForm, showError: Boolean, hints: Boolean = fa
             value = form.model,
             onValueChange = { form.model = it },
             label = stringResource(R.string.spoof_ap_key_model),
-            hint = if (hints) stringResource(R.string.spoof_ap_hint_model) else null,
+            hint = if (showHints) stringResource(R.string.spoof_ap_hint_model) else null,
             isError = showError && form.model.isBlank(),
             modifier = Modifier.fillMaxWidth()
         )
+    }
+}
 
+@Composable
+private fun ExtraProps(form: PropsForm) {
+    Column(Modifier.fillMaxWidth()) {
         form.extras.forEachIndexed { index, (key, value) ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -999,7 +1017,6 @@ private fun PropsEditor(form: PropsForm, showError: Boolean, hints: Boolean = fa
                 }
             }
         }
-
         TextButton(
             onClick = { form.extras.add("" to "") },
             modifier = Modifier.padding(top = 4.dp)
@@ -1025,7 +1042,7 @@ private fun PropField(
         onValueChange = onValueChange,
         modifier = modifier,
         label = { Text(label) },
-        placeholder = { hint?.let { Text(it) } },
+        placeholder = { if (hint != null) Text(hint) },
         singleLine = true,
         isError = isError,
         shape = ItemShape
